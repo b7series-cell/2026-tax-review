@@ -1,0 +1,61 @@
+name: Refresh encrypted tax report
+on:
+  workflow_dispatch:
+  schedule:
+    # Eastern Standard Time, 06:00 through 22:00, Dec 29–31.
+    - cron: '*/15 11-23 29-31 12 *'
+    - cron: '*/15 0-2 30-31 12 *'
+    - cron: '0 3 30-31 12 *'
+    - cron: '*/15 0-2 1 1 *'
+    - cron: '0 3 1 1 *'
+permissions: {}
+concurrency:
+  group: tax-report-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      updated: ${{ steps.check.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Refresh encrypted report
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+          TAX_REPORT_USERNAME: ${{ secrets.TAX_REPORT_USERNAME }}
+          TAX_REPORT_PASSWORD: ${{ secrets.TAX_REPORT_PASSWORD }}
+        run: node .github/scripts/refresh-tax-report.mjs
+      - name: Stage only the updated encrypted HTML
+        id: check
+        run: |
+          if git diff --quiet -- index.html; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          else
+            mkdir -p dist
+            cp index.html dist/index.html
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.check.outputs.updated == 'true'
+        with:
+          path: dist
+  deploy:
+    needs: refresh
+    if: needs.refresh.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # No access to the report password or market data credential in this job.
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
