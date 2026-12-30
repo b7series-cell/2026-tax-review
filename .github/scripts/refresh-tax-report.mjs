@@ -57,8 +57,17 @@ export async function main(){
  const {MASSIVE_API_KEY:key,TAX_REPORT_USERNAME:user,TAX_REPORT_PASSWORD:password}=process.env;
  if(!key||!user||!password){console.log('Awaiting configured repository secrets.');return;}
  const page=fs.readFileSync('index.html','utf8'), report=decrypt(page,user,password);
- const response=await fetch('https://api.massive.com/v2/snapshot/locale/us/markets/stocks/tickers/MU',{headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(20000)});
- if(!response.ok)throw Error('Massive snapshot unavailable (HTTP '+response.status+').');
+ const response=await fetch('https://api.massive.com/v2/snapshot/locale/us/markets/stocks/tickers/MU',{headers:{Authorization:'Bearer '+key.trim().replace(/^Bearer\s+/i,'')},signal:AbortSignal.timeout(20000)});
+ if(!response.ok){
+  let detail='check Stocks plan entitlement and API key';
+  try{
+   const j=await response.json(), message=[j.error,j.message].filter(x=>typeof x==='string').join(' ').toLowerCase();
+   if(/unknown api key|invalid api key|invalid key/.test(message))detail='API key not recognized';
+   else if(/api key was not provided|api key is required|missing api key/.test(message))detail='API key missing';
+   else if(/entitled|subscription|plan|timeframe|not authorized|not_authorized|forbidden/.test(message))detail='Stocks plan does not grant this data or timeframe';
+  }catch{}
+  throw Error('Massive snapshot unavailable (HTTP '+response.status+'): '+detail+'.');
+ }
  const quote=parseQuote((await response.json()).ticker,now), next=render(report,quote,now);
  const out=encrypt(page,next,user,password);
  if(decrypt(out,user,password)!==next)throw Error('Encryption validation failed.');
