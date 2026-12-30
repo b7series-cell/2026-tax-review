@@ -63,10 +63,28 @@ export function renderMuComparison(html,quote,now){
  '<section><h2>Three main scenarios</h2><div class="plans">'+rows.filter(r=>r.focus).map(card).join('')+'</div><p class="muted">The comparison uses the original eligible-loss targets; quantities recalculate with the latest available MU quote. Confirm specific lots and accountant treatment before any trade.</p></section><!-- MU_SCENARIOS_END -->';
  return html.replace(MU_SECTION,section);
 }
+
+const INTEREST=/<template id="investment-interest-strategy">([A-Za-z0-9+/=]+)<\/template>/;
+const INTEREST_SECTION=/<!-- INTEREST_START -->[\s\S]*?<!-- INTEREST_END -->/;
+export function renderInterest(html,cfg,quote,now){
+ if(!INTEREST_SECTION.test(html))return html;
+ const rows=computeMuScenarios(cfg,quote.price), a=rows.find(r=>r.name==='Form 4952 strategy'), b=rows.find(r=>r.name==='Offset all capital gains'), c=rows.find(r=>r.name==='Partial, without Form 4952 election');
+ if(!a||!b||!c)return html;
+ const cell=(r,k)=>k==='net'?fmt(r.net):k==='loss'?fmt(r.loss):r[k];
+ const line=(label,key)=>'<tr><th scope="row">'+label+'</th>'+[a,b].map(r=>'<td>'+cell(r,key)+'</td>').join('')+'</tr>';
+ const diff=b.sold-a.sold;
+ const bar=r=>'<div class="barlabel"><b>'+esc(r.name)+'</b><span>'+r.retained+' shares retained</span></div><div class="track"><div style="width:'+(100*r.retained/r.total).toFixed(2)+'%"></div></div>';
+ const section='<!-- INTEREST_START --><section class="quote"><div><span>Massive · MU</span><strong>'+fmt(quote.price)+'</strong><p>'+esc(quote.type)+' as of '+etStamp(quote.time)+' · Checked '+etStamp(now)+'</p><p>'+((now-quote.time)/60000>30?'Quote older than 30 minutes; check broker price.':'Feed entitlement and session determine latency.')+'</p></div><div><span>Additional MU shares retained vs. full offset</span><strong>'+diff+'</strong><p>'+fmt(diff*quote.price)+' at this quote</p></div></section><section><h2>1. How it affects our MU sale plan</h2><div class="table-wrap"><table><thead><tr><th>Comparison</th><th>Form 4952 strategy</th><th>Full capital gains offset</th></tr></thead><tbody>'+line('Fidelity shares sold','fidelity')+line('Webull shares sold','webull')+line('Total shares sold','sold')+line('MU shares retained','retained')+line('Estimated realized losses','loss')+line('Remaining capital gain / (loss)','net')+'</tbody></table></div><div class="bars">'+bar(a)+bar(b)+'</div><p class="muted">Partial plan without election: '+c.sold+' shares. '+(!a.met||!b.met?'One or more targets are not reached at this price. ':'')+'Grouped basis estimates, not verified tax lots; actual minimum can differ. Webull taxable P&amp;L assumed zero. These are modeled gross losses, not confirmed deductible losses.</p></section><!-- INTEREST_END -->';
+ return html.replace(INTEREST_SECTION,section);
+}
+
 function refreshComparison(report,quote,now){
  const m=report.match(COMPARISON);if(!m)return report;
  const html=b64(m[1]).toString('utf8'),next=renderMuComparison(html,quote,now);
- return next===html?report:report.replace(m[0],'<template id="sale-strategy-comparison">'+encode(next)+'</template>');
+ let out=next===html?report:report.replace(m[0],'<template id="sale-strategy-comparison">'+encode(next)+'</template>');
+ const interest=out.match(INTEREST), cfg=html.match(MU_CONFIG);
+ if(interest&&cfg){const old=b64(interest[1]).toString('utf8'),fresh=renderInterest(old,JSON.parse(cfg[1]),quote,now);out=out.replace(interest[0],'<template id="investment-interest-strategy">'+encode(fresh)+'</template>');}
+ return out;
 }
 
 export function render(report,quote,now){
