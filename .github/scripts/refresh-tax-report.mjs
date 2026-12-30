@@ -35,6 +35,40 @@ export function parseQuote(t,now){
  }
  throw Error('No price with verifiable timestamp in snapshot.');
 }
+
+const COMPARISON=/<template id="sale-strategy-comparison">([A-Za-z0-9+/=]+)<\/template>/;
+const MU_CONFIG=/<!-- MU_SCENARIOS_CONFIG (\{[^\n]+\}) -->/;
+const MU_SECTION=/<!-- MU_SCENARIOS_START -->[\s\S]*?<!-- MU_SCENARIOS_END -->/;
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+export function computeMuScenarios(cfg,p){
+ const groups=cfg.fidelityGroups, w=cfg.webullShares, f=groups.reduce((sum,g)=>sum+g.shares,0);
+ const total=f+w;
+ if(!Number.isFinite(p)||p<=0||!groups.length||!Number.isInteger(w)||w<0||!Number.isFinite(cfg.webullBasis)||!Number.isFinite(cfg.remainingGains))throw Error('Invalid MU strategy data.');
+ function lossFor(n){let basis=cfg.webullBasis,remain=n;for(const g of groups){let take=Math.min(remain,g.shares);basis+=take*g.basis/g.shares;remain-=take;}return basis-(n+w)*p;}
+ return cfg.scenarios.map(s=>{
+   let n=s.fidelityShares, met=true;
+   if(s.target!==undefined){ n=null; for(let i=0;i<=f;i++){if(lossFor(i)>=s.target){n=i;break;}} if(n===null){n=f;met=false;} }
+   if(!Number.isInteger(n)||n<0||n>f)throw Error('Invalid quantity.');
+   let sold=n+w, loss=lossFor(n);return {...s,fidelity:n,webull:w,sold,retained:total-sold,loss,proceeds:sold*p,net:cfg.remainingGains-loss,met,total};
+ });
+}
+export function renderMuComparison(html,quote,now){
+ const m=html.match(MU_CONFIG); if(!m||!MU_SECTION.test(html))return html;
+ const cfg=JSON.parse(m[1]), rows=computeMuScenarios(cfg,quote.price);
+ const age=Math.max(0,(now-quote.time)/60000), stale=age>30;
+ const srow=r=>'<tr'+(r.focus?' class="focus"':'')+'><td>'+esc(r.name)+(r.met?'':'<span class="flag">Target not reached</span>')+'</td><td>'+r.fidelity+'</td><td>'+r.webull+'</td><td><strong>'+r.sold+'</strong></td><td>'+r.retained+'</td><td>'+fmt(r.loss)+'</td><td>'+fmt(r.proceeds)+'</td><td>'+fmt(r.net)+'</td></tr>';
+ const card=r=>'<article class="plan"><h3>'+esc(r.name)+'</h3><div class="big">'+r.sold+' <span>shares sold</span></div><div class="track" role="img" aria-label="'+r.sold+' sold, '+r.retained+' retained"><div class="sold" style="width:'+(100*r.sold/r.total).toFixed(2)+'%"></div><div class="retained" style="width:'+(100*r.retained/r.total).toFixed(2)+'%"></div></div><div class="legend"><span>'+r.sold+' sold</span><span>'+r.retained+' retained</span></div><dl><div><dt>Fidelity</dt><dd>'+r.fidelity+'</dd></div><div><dt>Webull</dt><dd>'+r.webull+'</dd></div><div><dt>Estimated gross loss</dt><dd>'+fmt(r.loss)+'</dd></div><div><dt>Estimated proceeds</dt><dd>'+fmt(r.proceeds)+'</dd></div></dl><p>'+esc(r.description)+(r.met?'':' <strong>Target not reached at this price.</strong>')+'</p></article>';
+ const section='<!-- MU_SCENARIOS_START --><section class="quote"><div><span class="muted">Massive · MU</span><strong class="price">'+fmt(quote.price)+'</strong><p>'+esc(quote.type)+' as of '+etStamp(quote.time)+' · Checked '+etStamp(now)+'</p><p class="muted">'+(stale?'Last available quote is older than 30 minutes; market may be closed or data delayed.':'Recent quote; feed entitlement and market session determine latency.')+'</p></div><div class="target"><span>Provisional capital-gain target</span><strong>'+fmt(cfg.remainingGains)+'</strong></div></section>'+
+ '<section><h2>MU sale scenarios</h2><div class="table-wrap"><table><thead><tr><th>Objective</th><th>Fidelity</th><th>Webull</th><th>Total sold</th><th>MU retained</th><th>Est. gross loss</th><th>Est. proceeds</th><th>Remaining net gain / (loss)</th></tr></thead><tbody>'+rows.map(srow).join('')+'</tbody></table></div><p class="muted">Quantities use grouped average basis estimates, assume all documented Webull MU shares are sold first and then the modeled high-basis Fidelity group before its remaining group. The true minimum may be different. Webull taxable P&amp;L is assumed to be zero; any new wash adjustment or trading changes these targets. Values are illustrative, not guaranteed deductible losses.</p></section>'+
+ '<section><h2>Three main scenarios</h2><div class="plans">'+rows.filter(r=>r.focus).map(card).join('')+'</div><p class="muted">The comparison uses the original eligible-loss targets; quantities recalculate with the latest available MU quote. Confirm specific lots and accountant treatment before any trade.</p></section><!-- MU_SCENARIOS_END -->';
+ return html.replace(MU_SECTION,section);
+}
+function refreshComparison(report,quote,now){
+ const m=report.match(COMPARISON);if(!m)return report;
+ const html=b64(m[1]).toString('utf8'),next=renderMuComparison(html,quote,now);
+ return next===html?report:report.replace(m[0],'<template id="sale-strategy-comparison">'+encode(next)+'</template>');
+}
+
 export function render(report,quote,now){
  const match=report.match(META);if(!match||!BLOCK.test(report))throw Error('Missing encrypted scenario configuration.');
  const cfg=JSON.parse(match[1]),p=quote.price;
@@ -48,7 +82,7 @@ export function render(report,quote,now){
  '<p><b>MU '+fmt(p)+'</b> · '+quote.type+' as of '+etStamp(quote.time)+'. Checked '+etStamp(now)+'. '+(stale?'Last available quote; older than 30 minutes. Market may be closed or data delayed.':'Recent quote; feed entitlement and market session determine latency.')+'</p>'+
  '<div class="tbl"><table><thead><tr><th>Existing sale plan</th><th>Shares</th><th>Gross proceeds</th><th>Indicative loss (gain if negative)</th><th>Above / below target</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
  '<p>Positive target difference means the modeled gross loss exceeds the original eligible-loss target; a negative value means a shortfall. Gross estimates are not deductible-loss conclusions. The December 28 tax-lot quantities, cost basis and planning targets are held fixed. The Webull cost basis is provisional. No new trades, wash-sale checks, prices for other securities or tax return calculations are implied. Historical prices and estimates below remain for comparison. Confirm current positions and specific lots before any action.</p><!-- LIVE_TAX_END -->';
- return report.replace(BLOCK,section);
+ return refreshComparison(report.replace(BLOCK,section),quote,now);
 }
 export async function main(){
  const now=new Date(),date=etDate(now),time=etClock(now);
