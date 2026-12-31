@@ -105,7 +105,7 @@ export function render(report,quote,now){
 export async function main(){
  const now=new Date(),date=etDate(now),time=etClock(now);
  // Leave the year-end site frozen beginning January 1, 2027.
- if(date<'2026-12-29'||date>'2026-12-31'||time<'06:00'||time>'22:14'){console.log('Outside the authorized update window.');return;}
+ if(date<'2026-12-29'||date>'2026-12-31'||((time<'06:00'||time>'22:14')&&process.env.GITHUB_EVENT_NAME!=='workflow_dispatch')){console.log('Outside the authorized update window.');return;}
  const {MASSIVE_API_KEY:key,TAX_REPORT_USERNAME:user,TAX_REPORT_PASSWORD:password}=process.env;
  if(!key||!user||!password){console.log('Awaiting configured repository secrets.');return;}
  const page=fs.readFileSync('index.html','utf8'), report=decrypt(page,user,password);
